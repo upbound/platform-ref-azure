@@ -45,14 +45,18 @@ _items = [
                                 }
                             }
                             gitops = {
+                                # Plain Kubernetes objects only: syncing this repo's root would
+                                # apply Crossplane resources to a cluster without Crossplane, so the
+                                # Kustomization never becomes Ready (and the Flux release never
+                                # finishes installing with provider-helm's Helm v4 wait).
                                 git = {
-                                    url: "https://github.com/upbound/platform-ref-azure/"
+                                    url: "https://github.com/upbound/configuration-gitops-flux"
                                     ref = {
                                         name: "refs/heads/main"
                                     }
                                     interval: "5m0s"
                                     timeout: "60s"
-                                    path: "/"
+                                    path: "./tests/fixtures/flux-sync"
                                 }
                             }
                         }
