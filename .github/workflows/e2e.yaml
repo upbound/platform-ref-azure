@@ -202,7 +202,9 @@ jobs:
           out=$(up ctp list --format json) || { echo "::error::cannot list control planes"; exit 1; }
           [ "${out}" = "No control planes found" ] && out='[]'
           ctps=$(jq -r --arg p "${PROJECT}-uptest-" '.[] | select(.metadata.deletionTimestamp == null) | .metadata.name | select(startswith($p))' <<<"${out}")
-          [ -z "${ctps}" ] && { echo "No e2e control planes."; exit 0; }
+          # Before a run, an e2e control plane already being deleted (e.g. by the
+          # previous run) must still be waited for below, or up test collides with it.
+          [ -z "${ctps}" ] && echo "No e2e control planes to tear down."
 
           # No managed resource CRD installed yet (e.g. setup failed): none left.
           managed() {
