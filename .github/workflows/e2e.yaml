@@ -66,6 +66,14 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   merge_group: {}
+  # Weekly e2e of main: catches what changes without a PR (providers, cloud
+  # APIs, quotas, leaks). This file is the same in every repo, so one cron
+  # would start them all at once on the shared Space: it fires hourly on
+  # Saturdays instead, and each repo runs only in its own hour (job slot).
+  schedule:
+    - cron: '7 * * * 6'
+  # A manual run of main (e2e-run, environment e2e).
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -75,10 +83,31 @@ env:
   UP_VERSION: v0.56.0
 
 jobs:
+  # Scheduled runs only: this repo's hour on Saturdays, from its name (UTC),
+  # ~1-2 repos per hour. The other 23 scheduled runs end here.
+  slot:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.slot.outputs.run }}
+    steps:
+      - name: Pick this repo's hour
+        id: slot
+        run: |
+          slot=$(( $(printf '%s' "${GITHUB_REPOSITORY}" | cksum | cut -d' ' -f1) % 24 ))
+          hour=$(date -u +%-H)
+          echo "Weekly e2e slot: ${slot}:00 UTC (now ${hour}:xx)."
+          if [ "${slot}" -eq "${hour}" ]; then echo "run=true"; else echo "run=false"; fi >> "${GITHUB_OUTPUT}"
+
   e2e:
     # Not "e2e": that required check is the report job below.
     name: e2e-run
-    if: github.event_name == 'merge_group'
+    needs: slot
+    # !cancelled(): slot is skipped on merge_group and workflow_dispatch.
+    if: >-
+      !cancelled() && (github.event_name == 'merge_group'
+      || github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'schedule' && needs.slot.outputs.run == 'true'))
     environment: e2e
     permissions: &e2e-permissions
       contents: read
@@ -368,7 +397,7 @@ jobs:
   report:
     name: e2e
     needs: e2e
-    if: always()
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     runs-on: ubuntu-24.04
     steps:
       - name: Report the e2e result
