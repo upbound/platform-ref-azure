@@ -175,13 +175,15 @@ jobs:
           # For each of this repo's e2e control planes, until no managed
           # resource is left or the tests' longest cleanupTimeoutSeconds passed
           # (1800 s without one; a cluster's teardown takes 10-20 minutes):
-          # - delete what only the test owns: the manifests up annotates with
-          #   cli.upbound.io/e2etest (a passed test deleted them already, a
-          #   failed one didn't), and managed resources no composite controls
-          #   (e.g. put into the test's extraResources, which up never
-          #   deletes). Composed resources are left to their composites, so
-          #   the teardown keeps Crossplane's order (Usages). Retried on each
-          #   round, since a Usage can reject a delete until its user is gone.
+          # - delete what the test created, in two phases: first the manifests
+          #   up annotates with cli.upbound.io/e2etest (a passed test deleted
+          #   them already, a failed one didn't); once nothing is being deleted
+          #   anymore, what up never deletes: the test's extraResources, i.e.
+          #   top-level composites and claims and managed resources no
+          #   composite controls. Composed resources are left to their
+          #   composites, so the teardown keeps Crossplane's order (Usages).
+          #   Retried on each round, since a Usage can reject a delete until
+          #   its user is gone.
           # - count the managed resources left.
           # Then delete the control plane. Managed resources still left are a
           # leak: list them (job summary; full objects in the artifact
@@ -214,17 +216,33 @@ jobs:
             cat /tmp/kubectl.err >&2; return 1
           }
           # Deletes what only the test owns (see above), if not deleting yet.
+          # Prints "<kind>.<group> <name> <namespace>" for what to delete now.
           delete_test_owned() {
-            local cat
-            for cat in composite claim; do
-              kubectl get "${cat}" -A -o json 2>/dev/null \
-                | jq -r '.items[] | select(.metadata.annotations["cli.upbound.io/e2etest"] == "true")
-                    | select(.metadata.deletionTimestamp == null)
-                    | "\(.kind | ascii_downcase).\(.apiVersion | split("/")[0]) \(.metadata.name) \(.metadata.namespace // "")"'
-            done
-            jq -r '.items[] | select([.metadata.ownerReferences[]? | select(.controller == true)] | length == 0)
-                | select(.metadata.deletionTimestamp == null)
-                | "\(.kind | ascii_downcase).\(.apiVersion | split("/")[0]) \(.metadata.name) \(.metadata.namespace // "")"' <<<"${mrs}"
+            local xrs ann
+            xrs=$( { kubectl get composite -A -o json 2>/dev/null || echo '{"items":[]}'; \
+                     kubectl get claim -A -o json 2>/dev/null || echo '{"items":[]}'; } | jq -s '[.[].items[]]')
+            ann=$(jq '[.[] | select(.metadata.annotations["cli.upbound.io/e2etest"] == "true")]' <<<"${xrs}")
+            # Phase 1: the test's own manifests (annotated by up).
+            if [ "$(jq length <<<"${ann}")" -gt 0 ]; then
+              jq -r '.[] | select(.metadata.deletionTimestamp == null)
+                  | "\(.kind | ascii_downcase).\(.apiVersion | split("/")[0]) \(.metadata.name) \(.metadata.namespace // "")"' <<<"${ann}"
+              return
+            fi
+            # Phase 2, once phase 1's deletions are through (nothing deleting):
+            # what the test created around them (extraResources): top-level
+            # composites (no controlling owner, not bound to a claim), claims,
+            # and managed resources no composite controls. They're usually
+            # prerequisites of the manifests (a network, a cluster), so they go
+            # last.
+            if jq -e '[.[] | select(.metadata.deletionTimestamp != null)] | length > 0' <<<"${xrs}" >/dev/null \
+              || jq -e '[.items[] | select(.metadata.deletionTimestamp != null)] | length > 0' <<<"${mrs}" >/dev/null; then
+              return
+            fi
+            { jq -c '.[]' <<<"${xrs}"; jq -c '.items[]' <<<"${mrs}"; } \
+              | jq -r 'select([.metadata.ownerReferences[]? | select(.controller == true)] | length == 0)
+                  | select(.spec.claimRef == null and .spec.crossplane.claimRef == null)
+                  | select(.metadata.deletionTimestamp == null)
+                  | "\(.kind | ascii_downcase).\(.apiVersion | split("/")[0]) \(.metadata.name) \(.metadata.namespace // "")"'
           }
           clean="" leaked=""
           for c in ${ctps}; do
