@@ -130,7 +130,7 @@ _items = [
                         name: "upbound-provider-family-azure"
                     }
                     spec = {
-                        package: "xpkg.upbound.io/upbound/provider-family-azure:v2.8.5"
+                        package: "xpkg.upbound.io/upbound/provider-family-azure:v3.0.1"
                     }
                 }
             ]
